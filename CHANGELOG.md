@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.11 - 2026-12-12
+
+- Check the entire requested REF span for overlapping alleles in offline
+  callability queries on every supported chromosome, including sites outside
+  the target catalogue. Use normalized coordinates for concrete alleles and
+  the literal REF span for symbolic alleles.
+- Show overlapping no-calls ahead of reference blocks so a small result limit
+  cannot turn an incomplete genotype into a reference observation.
+
 ## 0.2.10 - 2026-11-28
 
 - Compare mitochondrial technical replicates using the reference and all alternate

@@ -24,6 +24,21 @@ catalogue row digest, every selected evidence identifier, observed ploidy,
 DP/GQ thresholds, and the resolution reason. A different carried ALT or a
 symbolic event overlapping the target is not an explicit reference result.
 
+The offline `callability` command checks overlaps on every supported chromosome,
+including loci outside the target catalogue. A position query covers one base.
+An allele query covers the entire REF sequence, including both endpoints.
+Concrete variants use their normalized coordinates. A deletion can therefore
+overlap the query even when the source record starts elsewhere. Another carried
+ALT yields `overlapping_variant_observed`, which leaves the requested allele
+unresolved. For symbolic and other non-core records the overlap covers only the
+literal REF bases. An INFO/END value alone cannot establish the extent of a
+carried variant.
+
+An exact partial ALT yields `partial_non_reference_observed` when no complete
+match exists. An overlapping incomplete genotype prevents a reference claim.
+The query selects overlapping no-call records ahead of reference blocks even
+with `--limit 1`. Family mapping restrictions still apply to the final answer.
+
 ## Family VCF pseudoautosomal query limits
 
 The family producer can declare its X/Y pseudoautosomal regions with

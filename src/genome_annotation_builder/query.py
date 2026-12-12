@@ -331,15 +331,36 @@ def _callability(
     )
     end_pos = pos + len(ref or "N") - 1
     limitation = par_query_limit(par_scope, chrom, pos, end_pos)
+    # Match the target materializer's inclusive REF spans. Non-core records
+    # carry their literal REF only; a symbolic ALT does not define a breakpoint.
+    overlap = "chrom = ? AND pos <= ? AND pos + length(ref) - 1 >= ?"
+    span = [chrom, end_pos, pos]
     exact_partial = bool(partial_rows)
-    if not exact_partial and "observed_partial_variants" in views:
-        partial_rows, partial_truncated = _partial_variants(
+    overlapping_rows: list[dict[str, Any]] = []
+    non_core_rows: list[dict[str, Any]] = []
+    overlapping_truncated = non_core_truncated = False
+    if not (variant_rows or exact_partial):
+        partial_rows, partial_truncated = _partial_variants(connection, views, overlap, span, limit)
+        overlapping_rows, overlapping_truncated = _bounded(
             connection,
-            views,
-            "chrom = ? AND pos <= ? AND pos + length(ref) - 1 >= ?",
-            [chrom, end_pos, pos],
+            _variant_projection() + f" WHERE {overlap} ORDER BY variant_id",
+            span,
             limit,
+            "variants",
         )
+        if "non_core_variants" in views:
+            non_core_rows, non_core_truncated = _bounded(
+                connection,
+                f"""
+                SELECT evidence_id, chrom, pos, ref, alt, category, source_alt_index,
+                       source_gt, phased, dp, gq
+                FROM non_core_variants WHERE {overlap}
+                ORDER BY (list_count(source_gt) < len(source_gt)) DESC, evidence_id
+                """,
+                span,
+                limit,
+                "extensions/non_core_variants",
+            )
     evidence_rows: list[dict[str, Any]] = []
     region_rows: list[dict[str, Any]] = []
     callability_rows: list[dict[str, Any]] = []
@@ -382,7 +403,13 @@ def _callability(
             FROM target_callability_evidence WHERE
             """
             + extension_predicate
-            + " ORDER BY callability_id",
+            + """
+            ORDER BY CASE resolution
+                       WHEN 'non_reference_observed' THEN 0
+                       WHEN 'overlapping_variant_observed' THEN 1
+                       WHEN 'no_call' THEN 2
+                       ELSE 3 END, callability_id
+            """,
             extension_parameters,
             limit,
             "extensions/target_callability_evidence",
@@ -397,7 +424,7 @@ def _callability(
             FROM reference_evidence
             WHERE chrom = ? AND start_pos <= ? AND end_pos >= ?
               AND (state = 'no_call' OR (start_pos <= ? AND end_pos >= ?))
-            ORDER BY start_pos, end_pos, evidence_id
+            ORDER BY (state = 'no_call') DESC, start_pos, end_pos, evidence_id
             """,
             [chrom, end_pos, pos, pos, end_pos],
             limit,
@@ -422,23 +449,29 @@ def _callability(
     materialized_reason = (
         str(target_evidence_rows[0]["reason"]) if len(target_evidence_rows) == 1 else None
     )
-    if exact_partial and not variant_rows:
+    if variant_rows:
+        conclusion = "non_reference_observed"
+        reason = "a matching carried biological ALT is present"
+    elif exact_partial:
         conclusion = "partial_non_reference_observed"
         reason = (
             "the ALT is present; the projected genotype alone does not determine its exact dosage"
         )
-    elif partial_rows and not variant_rows:
+    elif partial_rows or any(None in row["source_gt"] for row in non_core_rows):
         conclusion = "unknown_no_call"
-        reason = "an overlapping normalized allele has an incomplete genotype"
+        reason = "an overlapping allele has an incomplete genotype"
     elif "non_reference_observed" in resolutions:
         conclusion = "non_reference_observed"
         reason = materialized_reason or "a materialized target has a carried target/site allele"
-    elif "overlapping_variant_observed" in resolutions:
+    elif overlapping_rows or non_core_rows or "overlapping_variant_observed" in resolutions:
         conclusion = "overlapping_variant_observed"
-        reason = materialized_reason or "a carried allele overlaps the requested target"
+        reason = "a different or structurally represented carried allele overlaps the target"
     elif "no_call" in resolutions:
         conclusion = "unknown_no_call"
         reason = materialized_reason or "materialized no-call evidence forbids a negative claim"
+    elif any(row["state"] == "no_call" for row in evidence_rows):
+        conclusion = "unknown_no_call"
+        reason = "overlapping incomplete genotype evidence forbids a negative claim"
     elif "low_confidence_reference" in resolutions:
         conclusion = "low_confidence_reference_observation"
         reason = materialized_reason or "reference evidence did not pass configured thresholds"
@@ -458,12 +491,6 @@ def _callability(
         reason = (
             materialized_reason or "the materialized target has no applicable genotype evidence"
         )
-    elif variant_rows:
-        conclusion = "non_reference_observed"
-        reason = "a matching carried biological ALT is present"
-    elif any(row["state"] == "no_call" for row in evidence_rows):
-        conclusion = "unknown_no_call"
-        reason = "overlapping incomplete genotype evidence forbids a negative claim"
     elif any(
         row["reference_observed"] is True and row["callable"] is True for row in evidence_rows
     ):
@@ -478,22 +505,6 @@ def _callability(
     else:
         conclusion = "unknown"
         reason = "no applicable variant, reference, or callability evidence was found"
-    overlapping_rows = []
-    overlapping_truncated = False
-    if limitation and limitation["scope"] == "negative" and not (variant_rows or exact_partial):
-        overlapping_rows, overlapping_truncated = _bounded(
-            connection,
-            _variant_projection()
-            + " WHERE chrom = ? AND pos <= ? AND pos + length(ref) - 1 >= ? ORDER BY variant_id",
-            [chrom, end_pos, pos],
-            limit,
-            "variants",
-        )
-        if overlapping_rows or partial_rows:
-            conclusion = "overlapping_variant_observed"
-            reason = (
-                "a different observed ALT overlaps the target and requires haplotype interpretation"
-            )
     if limitation and (
         limitation["scope"] == "all"
         or conclusion
@@ -508,6 +519,7 @@ def _callability(
         *variant_rows,
         *partial_rows,
         *overlapping_rows,
+        *non_core_rows,
         *callability_rows,
         *target_evidence_rows,
         *evidence_rows,
@@ -525,6 +537,7 @@ def _callability(
             or partial_truncated
             or callability_truncated
             or overlapping_truncated
+            or non_core_truncated
             or target_evidence_truncated
             or evidence_truncated
             or region_truncated
