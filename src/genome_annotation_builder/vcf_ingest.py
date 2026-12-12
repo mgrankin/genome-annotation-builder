@@ -271,9 +271,18 @@ def _filters(value: Any) -> list[str]:
     return [str(item) for item in raw if item not in {None, "", "."}]
 
 
-def _filters_pass(record_filters: list[str], genotype_filters: list[str]) -> bool:
-    accepted = {"PASS"}
-    return all(item in accepted for item in record_filters + genotype_filters)
+def _filters_pass(
+    record_filters: list[str],
+    genotype_filters: list[str],
+    *,
+    reference_anchor: bool = False,
+) -> bool:
+    # DV_REFCALL is a record-level provenance tag only for verified one-base
+    # overlay anchors. It cannot waive a failing sample FT or rescue an ALT.
+    return all(item == "PASS" for item in genotype_filters) and (
+        all(item == "PASS" for item in record_filters)
+        or (reference_anchor and record_filters == ["DV_REFCALL"])
+    )
 
 
 def _source_gt_text(gt: tuple[int | None, ...], phased: bool) -> str:
@@ -389,6 +398,7 @@ def _reference_row(
     source_record_digest: str,
     source_ordinal: int,
     source_alts: tuple[str, ...],
+    source_ref: str,
     reason: str | None,
 ) -> dict[str, Any]:
     return {
@@ -415,6 +425,7 @@ def _reference_row(
         "source_record_digest": source_record_digest,
         "source_ordinal": source_ordinal,
         "source_alts": list(source_alts),
+        "source_ref": source_ref,
         "reason": reason,
     }
 
@@ -537,7 +548,8 @@ def ingest_reference_confidence_vcf(
                     minimum_dp = _integer(sample.get("MIN_DP"))
                     ad = _integer_list(sample.get("AD"))
                     pl = _integer_list(sample.get("PL"))
-                    source_info_json = _canonical_json_text(dict(record.info.items()))
+                    source_info = dict(record.info.items())
+                    source_info_json = _canonical_json_text(source_info)
                     other_format_json = _canonical_json_text(
                         {
                             key: sample.get(key)
@@ -548,9 +560,24 @@ def ingest_reference_confidence_vcf(
                     )
                     record_filters = _filters(record.filter)
                     genotype_filters = _filters(sample.get("FT"))
-                    passed = _filters_pass(record_filters, genotype_filters)
-                    confidence = config.quality.confidence(dp, gq) if passed else "low"
+                    reference_anchor = (
+                        record_filters == ["DV_REFCALL"]
+                        and source_info.get("RC_ORIGIN") == "DV_REFCALL_ANCHOR"
+                        and alts == ("<*>",)
+                        and len(ref) == 1
+                        and record.pos == end_pos
+                        and gt in ((0,), (0, 0))
+                    )
+                    passed = _filters_pass(
+                        record_filters, genotype_filters, reference_anchor=reference_anchor
+                    )
                     effective_dp = minimum_dp if minimum_dp is not None else dp
+                    # Overlay anchors carry MIN_DP even when DP is absent.
+                    confidence = (
+                        config.quality.confidence(effective_dp if reference_anchor else dp, gq)
+                        if passed
+                        else "low"
+                    )
                     callable_value = (
                         passed and complete and config.quality.callable(effective_dp, gq)
                     )
@@ -616,6 +643,7 @@ def ingest_reference_confidence_vcf(
                                 source_record_digest=source_digest,
                                 source_ordinal=ordinal,
                                 source_alts=alts,
+                                source_ref=ref,
                                 reason=native_observation.REASON
                                 if native_carried
                                 else "incomplete_or_absent_GT",
@@ -655,6 +683,7 @@ def ingest_reference_confidence_vcf(
                                 source_record_digest=source_digest,
                                 source_ordinal=ordinal,
                                 source_alts=alts,
+                                source_ref=ref,
                                 reason=None,
                             )
                         )

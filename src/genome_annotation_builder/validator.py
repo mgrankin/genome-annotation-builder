@@ -664,6 +664,17 @@ def _parquet_rows(path: Path) -> int:
     return sum(pq.ParquetFile(item).metadata.num_rows for item in _parquet_files(path))
 
 
+def _reference_schema(path: Path, pipeline_version: object) -> pa.Schema:
+    """Accept an entire legacy table, never a mix of old and new partitions."""
+    expected = reference_evidence_schema()
+    version = native_pipeline_version(pipeline_version)
+    if version and version <= (0, 2, 11):
+        parts = _parquet_files(path)
+        if parts and "source_ref" not in pq.ParquetFile(parts[0]).schema_arrow.names:
+            return expected.remove(expected.get_field_index("source_ref"))
+    return expected
+
+
 def _validate_parquet_physical(
     path: Path,
     expected_schema: pa.Schema,
@@ -3667,7 +3678,10 @@ def validate_bundle(
         ),
         "reference_confidence_regions": (
             root / "extensions" / "reference_confidence_regions.parquet",
-            reference_evidence_schema(),
+            _reference_schema(
+                root / "extensions" / "reference_confidence_regions.parquet",
+                manifest.get("pipeline_version"),
+            ),
         ),
         "observed_partial_variants": (
             root / "extensions" / "observed_partial_variants.parquet",
@@ -3825,7 +3839,7 @@ def validate_bundle(
             expected_fields |= _field_paths("variant_provenance", variant_provenance_schema())
         if extension_specs["reference_confidence_regions"][0].exists():
             expected_fields |= _field_paths(
-                "reference_confidence_regions", reference_evidence_schema()
+                "reference_confidence_regions", extension_specs["reference_confidence_regions"][1]
             )
         if extension_specs["observed_partial_variants"][0].exists():
             expected_fields |= _field_paths(

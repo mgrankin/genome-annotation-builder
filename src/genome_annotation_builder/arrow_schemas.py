@@ -227,6 +227,7 @@ def reference_evidence_schema() -> pa.Schema:
             pa.field("source_record_digest", pa.string(), nullable=False),
             pa.field("source_ordinal", pa.int64(), nullable=False),
             pa.field("source_alts", pa.list_(pa.string())),
+            pa.field("source_ref", pa.string(), nullable=False),
             pa.field("reason", pa.string()),
         ]
     )

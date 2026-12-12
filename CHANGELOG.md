@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.12 - 2026-12-12
+
+- Preserve the literal reference sequence in the reference confidence
+  extension. An offline query returns `unknown` when its REF disagrees with
+  an explicitly observed base. Older bundles remain readable, with checks
+  limited to the bases they retained.
+- Recognize one-base `DV_REFCALL` overlay anchors with explicit reference
+  genotypes and matching provenance. Sample filters and the configured depth
+  and quality thresholds still apply.
+
 ## 0.2.11 - 2026-12-12
 
 - Check the entire requested REF span for overlapping alleles in offline

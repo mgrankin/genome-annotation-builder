@@ -34,6 +34,23 @@ unresolved. For symbolic and other non-core records the overlap covers only the
 literal REF bases. An INFO/END value alone cannot establish the extent of a
 carried variant.
 
+When a query supplies REF, the offline command compares the shared bases
+against explicit allele and reference evidence before drawing a conclusion.
+A conflicting base yields `unknown` with reason
+`query_REF_disagrees_with_evidence_REF`, independent of the display limit.
+The `source_ref` field in `extensions/reference_confidence_regions.parquet`
+stores the original REF of sites, blocks and no-calls. A symbolic block's
+one-base anchor describes only the first base. Its remaining sequence cannot
+be checked from END. Readers still accept older bundles through 0.2.11 that
+lack this field and use the explicit bases available in other tables.
+
+A family overlay can retain a rejected DeepVariant candidate as a single-base
+reference observation. The record filter `DV_REFCALL` is eligible only with
+`RC_ORIGIN=DV_REFCALL_ANCHOR`, a one-base REF, sole ALT `<*>`, a one-base
+interval and complete `0` or `0/0` genotype. A failing sample FT or additional
+record filter prevents a callable result. The configured depth and GQ limits
+still apply, using MIN_DP when available. This exception does not qualify an ALT.
+
 An exact partial ALT yields `partial_non_reference_observed` when no complete
 match exists. An overlapping incomplete genotype prevents a reference claim.
 The query selects overlapping no-call records ahead of reference blocks even

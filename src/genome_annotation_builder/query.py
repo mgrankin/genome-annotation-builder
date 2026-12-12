@@ -276,6 +276,56 @@ def par_query_limit(
     return None
 
 
+def _reference_conflict(
+    connection: duckdb.DuckDBPyConnection,
+    views: set[str],
+    chrom: str,
+    pos: int,
+    ref: str,
+    *,
+    has_source_ref: bool,
+) -> bool:
+    """Compare only shared explicit REF bases, independently of display limits."""
+    sources = ["SELECT chrom, pos AS anchor, ref AS bases FROM variants"]
+    if "observed_partial_variants" in views:
+        sources.extend(
+            [
+                "SELECT chrom, pos, ref FROM observed_partial_variants",
+                "SELECT chrom, source_pos, source_ref FROM observed_partial_variants",
+            ]
+        )
+    if "non_core_variants" in views:
+        sources.append("SELECT chrom, pos, ref FROM non_core_variants")
+    if has_source_ref:
+        sources.append("SELECT chrom, start_pos, source_ref FROM reference_evidence")
+    if "variant_provenance" in views:
+        # A normalized allele can move away from its original REF span.
+        sources.append("""
+            SELECT 'chr' || replace(upper(regexp_replace(source_chrom, '^chr', '', 'i')), 'MT', 'M'),
+                   source_pos, source_ref
+            FROM variant_provenance WHERE normalization_changed
+        """)
+    # Half-open bounds use the length of the literal REF. The anchor of a
+    # symbolic block says nothing about the sequence up to its INFO/END.
+    end = pos + len(ref)
+    return (
+        connection.execute(
+            f"""
+        WITH evidence AS ({" UNION ALL ".join(sources)}),
+        shared AS (
+            SELECT anchor, bases, greatest(anchor, ?) AS lo, least(anchor + length(bases), ?) AS hi
+            FROM evidence WHERE chrom = ? AND anchor < ? AND anchor + length(bases) > ?
+        )
+        SELECT 1 FROM shared
+        WHERE upper(substr(bases, lo - anchor + 1, hi - lo)) != substr(?, lo - ? + 1, hi - lo)
+        LIMIT 1
+        """,
+            [pos, end, chrom, end, pos, ref.upper(), pos],
+        ).fetchone()
+        is not None
+    )
+
+
 def _callability(
     connection: duckdb.DuckDBPyConnection,
     views: set[str],
@@ -414,11 +464,16 @@ def _callability(
             limit,
             "extensions/target_callability_evidence",
         )
+    has_source_ref = (
+        "reference_evidence" in views
+        and "source_ref" in connection.table("reference_evidence").columns
+    )
     if "reference_evidence" in views:
         evidence_rows, evidence_truncated = _bounded(
             connection,
-            """
+            f"""
             SELECT evidence_id, chrom, start_pos, end_pos, state,
+                   {"source_ref," if has_source_ref else ""}
                    reference_observed, callable, call_confidence,
                    ploidy, gt, dp, minimum_dp, gq, reason
             FROM reference_evidence
@@ -449,7 +504,12 @@ def _callability(
     materialized_reason = (
         str(target_evidence_rows[0]["reason"]) if len(target_evidence_rows) == 1 else None
     )
-    if variant_rows:
+    if ref and _reference_conflict(
+        connection, views, chrom, pos, ref, has_source_ref=has_source_ref
+    ):
+        conclusion = "unknown"
+        reason = "query_REF_disagrees_with_evidence_REF"
+    elif variant_rows:
         conclusion = "non_reference_observed"
         reason = "a matching carried biological ALT is present"
     elif exact_partial:
