@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.13 - 2026-12-13
+
+- Check every changed base in a projected substitution against the sorted
+  normalized stream, including partial genotypes. Check length-changing
+  sources and replay their atoms through a pipe without another BCF on disk.
+- Include all projection tags, site filters, quality, depths and genotype
+  evidence in VEP input/output reconciliation. VEP can add annotations.
+
 ## 0.2.12 - 2026-12-12
 
 - Preserve the literal reference sequence in the reference confidence

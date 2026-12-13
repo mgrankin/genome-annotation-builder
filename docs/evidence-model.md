@@ -3,6 +3,20 @@
 The builder uses a monotonic evidence model: transformations may add evidence,
 normalization, or interpretation, but cannot erase the source observation.
 
+The normalization summary includes an `atom_census`. Substitutions of equal
+length contribute one expected SNV for each changed base, calculated from
+the projected VCF. Every length-changing source contributes one indel. A
+second streaming pass with the same bcftools and reference checks its exact
+normalized coordinates and all companion substitutions. This replay can
+detect lost or altered records between stages. It shares the normalization
+algorithm with the first pass and cannot validate that algorithm independently.
+
+Each comparison includes the source ID, ALT index, source tags, genotype,
+phase, quality, depth and filters. Multiset digests retain multiplicity
+through sorting. VEP must preserve these fields in record order. These checks
+run during the build and cannot certify a historical bundle from its output
+tables alone.
+
 | State | Genotype claim | Callability claim | Allowed absence answer |
 |---|---|---|---|
 | carried concrete ALT | non-reference | record-local | no |

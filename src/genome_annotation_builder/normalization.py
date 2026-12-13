@@ -13,6 +13,7 @@ from typing import Any
 import pysam
 
 from . import native_observation
+from .atom_census import AtomCensus
 from .config import BuildConfig
 from .constants import STANDARD_CHROMS
 from .errors import InputValidationError
@@ -145,7 +146,7 @@ def _canonicalized_header(
     return header, canonical_core, ordered_names
 
 
-def _validate_canonical_order(path: Path) -> dict[str, Any]:
+def _validate_canonical_order(path: Path, census: AtomCensus) -> dict[str, Any]:
     source = pysam.VariantFile(str(path))
     try:
         canonical_header_order: list[str] = []
@@ -209,6 +210,7 @@ def _validate_canonical_order(path: Path) -> dict[str, Any]:
                 raise InputValidationError(
                     "duplicate normalized query allele would violate streaming merge joins"
                 )
+            census.normalized(record)
             seen_alleles.add(allele)
             previous_locus = locus
             rendered = f"{canonical}:{record.pos}"
@@ -330,7 +332,7 @@ def normalize_projected_vcf(
         environment = dict(os.environ)
         environment["TMPDIR"] = str(staging)
         check_ref = "e" if config.check_ref == "error" else "w"
-        norm_command = [
+        norm_args = [
             config.bcftools,
             "norm",
             "--no-version",
@@ -341,6 +343,9 @@ def normalize_projected_vcf(
             "*",
             "--check-ref",
             check_ref,
+        ]
+        norm_command = [
+            *norm_args,
             "--output-type",
             "b",
             "--output",
@@ -366,12 +371,23 @@ def normalize_projected_vcf(
         index_result = _run(
             [config.bcftools, "index", "--tbi", "--force", str(normalized)], environment
         )
-        canonical_order = _validate_canonical_order(normalized)
+        expected, actual = AtomCensus(), AtomCensus()
+        expected.projected(projected_vcf)
+        canonical_order = _validate_canonical_order(normalized, actual)
+        if expected.indel_sources.count:
+            expected.replay_indels(
+                [*norm_args, "--output-type", "u", str(projected_vcf)], environment
+            )
+        atom_census = expected.verify(actual)
         count_result = _run([config.bcftools, "index", "--nrecords", str(normalized)], environment)
         try:
             record_count = int(count_result["stdout"].strip())
         except ValueError as exc:
             raise InputValidationError("bcftools did not return a normalized record count") from exc
+        if record_count != canonical_order["records"] or record_count != projection.get(
+            "biallelic_records", 0
+        ):
+            raise InputValidationError("normalized atom and index counts differ")
         report = {
             **config.checkpoint_identity,
             "status": "PASS",
@@ -385,6 +401,7 @@ def normalize_projected_vcf(
             "record_count": record_count,
             "projection": projection,
             "canonical_order": canonical_order,
+            "atom_census": atom_census,
             "input_sha256": sha256_file(projected_vcf),
             "outputs": {
                 "normalized.vcf.gz": sha256_file(normalized),

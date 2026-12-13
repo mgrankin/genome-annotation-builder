@@ -13,6 +13,7 @@ from typing import Any
 
 import pysam
 
+from .atom_census import evidence
 from .config import BuildConfig
 from .errors import InputValidationError, ResourceError
 from .predictor_resources import (
@@ -408,19 +409,12 @@ def _vcf_identity(path: Path) -> dict[str, Any]:
         if list(source.header.samples) != ["SAMPLE"]:
             raise InputValidationError("VEP stage input/output must contain exactly SAMPLE")
         for record in source:
-            sample = record.samples["SAMPLE"]
-            gt = sample.get("GT")
             fields = (
                 record.contig,
                 str(record.pos),
                 record.ref,
                 ",".join(record.alts or ()),
-                "/".join("." if allele is None else str(allele) for allele in (gt or ())),
-                "1" if sample.phased else "0",
-                str(record.info.get("GAB_SOURCE_ID", "")),
-                str(record.info.get("GAB_SOURCE_DIGEST", "")),
-                str(record.info.get("GAB_SOURCE_ORDINAL", "")),
-                str(record.info.get("GAB_ALT_INDEX", "")),
+                evidence(record),
             )
             digest.update("\0".join(fields).encode("utf-8"))
             digest.update(b"\n")
